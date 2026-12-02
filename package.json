@@ -1,0 +1,111 @@
+{
+  "name": "pgsafe",
+  "version": "3.1.0",
+  "description": "Detect risky PostgreSQL schema migrations before deployment: SQL linting, lock analysis, risk scoring and CI reports for Prisma, Drizzle and Flyway",
+  "type": "module",
+  "bin": {
+    "pgsafe": "bin/cli.js",
+    "pg-safe-migrate": "bin/cli.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:unit": "node scripts/run-unit-tests.cjs",
+    "test:rehearsal": "node scripts/rehearsal-matrix.cjs",
+    "test:integration": "node scripts/test-pg-matrix.cjs",
+    "lint": "node bin/cli.js",
+    "pack:check": "npm pack --dry-run",
+    "test:release": "npm run test:unit && node test/release-smoke.cjs",
+    "test:action-release": "node scripts/action-release-check.mjs",
+    "test:legacy-package": "node scripts/verify-legacy-package.cjs"
+  },
+  "keywords": [
+    "postgresql",
+    "postgres",
+    "migration",
+    "linter",
+    "prisma",
+    "drizzle",
+    "zero-downtime",
+    "ast",
+    "database-migration",
+    "migration-linter",
+    "schema-migration",
+    "migration-safety",
+    "database-safety",
+    "postgres-locks",
+    "flyway",
+    "sarif"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^5.3.0",
+    "commander": "^12.1.0",
+    "libpg-query": "^16.2.1",
+    "pg": "8.23.1"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE",
+    "examples/advanced-rules.config.json",
+    "examples/baseline.sql",
+    "examples/consumer-workflow.yml",
+    "examples/generator-backfill-context.json",
+    "examples/generator-backfill.sql",
+    "examples/generator-completion-context.json",
+    "examples/generator-completion.sql",
+    "examples/generator-composite.sql",
+    "examples/generator-context.json",
+    "examples/generator-dependency.sql",
+    "examples/generator-schema-compare.sql",
+    "examples/generator.sql",
+    "examples/migrations/001_add_phone.sql",
+    "examples/migrations/002_add_email_index.sql",
+    "examples/reviewed-risk-baseline.json",
+    "examples/safe.sql",
+    "examples/separated-action-workflow.yml",
+    "examples/suppression-gate-policy.json",
+    "examples/team-policy.json",
+    "examples/trusted-action-workflow.yml",
+    "examples/unsafe.sql",
+    "examples/verify.sql",
+    "examples/week3-gate-policy.json",
+    "examples/week3-production-context.json",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "docs/RULES.md",
+    "docs/advanced.md",
+    "docs/ADOPTION-GUIDE.md",
+    "docs/simulator/ARCHITECTURE.md",
+    "docs/simulator/CONFIGURATION.md",
+    "docs/simulator/QUICKSTART.md",
+    "docs/simulator/REPORT-SCHEMA.md",
+    "docs/simulator/SECURITY-MODEL.md",
+    "docs/simulator/TEST-PLAN.md",
+    "docs/simulator/TROUBLESHOOTING.md",
+    "examples/rehearsal/baseline.sql",
+    "examples/rehearsal/config.json",
+    "examples/rehearsal/consumer-workflow.yml",
+    "examples/rehearsal/illustrative-report.json",
+    "examples/rehearsal/migrations/001_add_note.sql",
+    "examples/rehearsal/rollback-verify.sql",
+    "examples/rehearsal/rollback.sql",
+    "examples/rehearsal/verify.sql"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/subodhsingh001/pg-safe-migrate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/subodhsingh001/pg-safe-migrate/issues"
+  },
+  "homepage": "https://github.com/subodhsingh001/pg-safe-migrate#readme",
+  "publishConfig": {
+    "access": "public"
+  }
+}

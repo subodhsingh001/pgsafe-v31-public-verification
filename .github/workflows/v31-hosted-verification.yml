@@ -1,0 +1,141 @@
+name: PGSAFE v3.1 hosted verification
+
+on:
+  workflow_dispatch:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    if: github.event_name == 'workflow_dispatch' && github.ref_protected && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: safe
+            target: examples/rehearsal/migrations
+            verify: examples/rehearsal/verify.sql
+            expected: success
+          - case: unsafe
+            target: examples/rehearsal/closeout/unsafe.sql
+            expected: failure
+          - case: execution-failure
+            target: examples/rehearsal/closeout/execution-failure.sql
+            expected: failure
+          - case: assertion-failure
+            target: examples/rehearsal/migrations
+            verify: examples/rehearsal/closeout/assertion-failure.sql
+            expected: failure
+          - case: rollback
+            target: examples/rehearsal/migrations
+            verify: examples/rehearsal/verify.sql
+            rollback: examples/rehearsal/rollback.sql
+            rollback-verify: examples/rehearsal/rollback-verify.sql
+            expected: success
+          - case: timeout
+            target: examples/rehearsal/closeout/timeout.sql
+            deadline: '10'
+            expected: failure
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: docker pull postgres:16
+      - id: candidate
+        uses: ./
+        continue-on-error: true
+        with:
+          simulation: 'true'
+          simulation-migrations: ${{ matrix.target }}
+          simulation-baseline: examples/rehearsal/baseline.sql
+          simulation-verify-sql: ${{ matrix.verify }}
+          simulation-rollback: ${{ matrix.rollback }}
+          simulation-rollback-verify-sql: ${{ matrix.rollback-verify }}
+          simulation-rows: '100'
+          simulation-timeout: ${{ matrix.deadline || '90' }}
+          simulation-report: 'true'
+          simulation-report-format: both
+          simulation-artifact-name: pgsafe-${{ matrix.case }}
+      - name: Verify cleanup and the expected Action outcome
+        if: always()
+        env:
+          ACTUAL: ${{ steps.candidate.outcome }}
+          EXPECTED: ${{ matrix.expected }}
+        run: |
+          set -eu
+          containers=$(docker ps -aq --filter label=com.pgsafe.rehearsal)
+          test -z "$containers"
+          test "$ACTUAL" = "$EXPECTED"
+      - name: Download the uploaded artifact and validate it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ matrix.case }}
+        run: |
+          set -eu
+          gh run download "$GITHUB_RUN_ID" --name "pgsafe-$SCENARIO" --dir "$RUNNER_TEMP/downloaded"
+          node scripts/verify-rehearsal-artifacts.mjs "$SCENARIO" "$RUNNER_TEMP/downloaded"
+
+  fork-static:
+    if: github.event_name == 'pull_request_target' && github.ref_protected && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.repo.full_name == 'sukoaa-labs/pgsafe-v31-public-fork-verification' && (github.event.pull_request.head.ref == 'safe-probe' || github.event.pull_request.head.ref == 'unsafe-probe')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Fetch fork SQL as Git objects
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
+      - id: defaults
+        continue-on-error: true
+        uses: ./
+      - id: explicit
+        continue-on-error: true
+        uses: ./
+        with:
+          simulation: 'true'
+          simulation-report: 'true'
+          simulation-migrations: examples/rehearsal/migrations
+      - name: Verify static analysis, skipped publishing and no rehearsal
+        env:
+          PROBE: ${{ github.event.pull_request.head.ref }}
+          DEFAULT_OUTCOME: ${{ steps.defaults.outcome }}
+          EXPLICIT_OUTCOME: ${{ steps.explicit.outcome }}
+          DEFAULT_STATUS: ${{ steps.defaults.outputs.status }}
+          DEFAULT_SIMULATION: ${{ steps.defaults.outputs.simulation-status }}
+          EXPLICIT_STATUS: ${{ steps.explicit.outputs.status }}
+          EXPLICIT_SIMULATION: ${{ steps.explicit.outputs.simulation-status }}
+          COMMENTS: ${{ steps.explicit.outputs.comment-status }}
+        run: |
+          set -eu
+          case "$PROBE" in
+            safe-probe) test "$DEFAULT_STATUS" = passed; test "$DEFAULT_OUTCOME" = success ;;
+            unsafe-probe) test "$DEFAULT_STATUS" = blocked; test "$DEFAULT_OUTCOME" = failure ;;
+            *) exit 1 ;;
+          esac
+          test "$DEFAULT_OUTCOME" = "$EXPLICIT_OUTCOME"
+          test "$DEFAULT_STATUS" = "$EXPLICIT_STATUS"
+          test -z "$DEFAULT_SIMULATION"
+          test -z "$EXPLICIT_SIMULATION"
+          test "$COMMENTS" = skipped
+          containers=$(docker ps -aq --filter label=com.pgsafe.rehearsal)
+          test -z "$containers"

@@ -1,0 +1,130 @@
+name: PGSAFE migration risk check
+description: Analyze PostgreSQL migration SQL from Git objects and optionally publish a PR report
+inputs:
+  postgres-version:
+    description: PostgreSQL major version
+    default: '16'
+  fail-on:
+    description: error, warning or none
+    default: error
+  advisor:
+    description: Enable advisor
+    default: 'true'
+  preset:
+    description: recommended or strict
+    default: recommended
+  mode:
+    description: changed or all
+    default: changed
+  comment:
+    description: Publish same-repository PR comment
+    default: 'false'
+  token:
+    description: GitHub token for optional publishing
+    required: false
+  author-id:
+    description: Trusted numeric bot user ID
+    required: false
+  simulation:
+    description: Enable Docker rehearsal on a protected default-branch push or manual dispatch
+    default: 'false'
+  simulation-migrations:
+    description: Tracked SQL file or directory with top-level SQL migrations
+    required: false
+  simulation-baseline:
+    description: Tracked baseline SQL path
+    required: false
+  simulation-verify-sql:
+    description: Tracked post-migration assertions
+    required: false
+  simulation-rollback:
+    description: Tracked explicit rollback SQL
+    required: false
+  simulation-rollback-verify-sql:
+    description: Tracked post-rollback assertions
+    required: false
+  simulation-workload:
+    description: none, read, write, mixed or custom
+    default: none
+  simulation-workload-sql:
+    description: Tracked SQL path for custom workload
+    required: false
+  simulation-rows:
+    description: Synthetic rows per supported baseline table
+    default: '0'
+  simulation-concurrency:
+    description: Workload sessions, 1–8
+    default: '2'
+  simulation-timeout:
+    description: Rehearsal deadline in seconds, 10–300
+    default: '90'
+  simulation-fail-on:
+    description: Block on low, moderate, high or critical observed risk
+    default: high
+  simulation-report:
+    description: Upload a rehearsal artifact after a report is generated
+    default: 'false'
+  simulation-report-format:
+    description: Report artifact format (json, html, or both)
+    default: json
+  simulation-artifact-name:
+    description: Name of the rehearsal report artifact
+    default: pgsafe-rehearsal
+outputs:
+  status:
+    description: Analysis status
+    value: ${{ steps.analyze.outputs.status }}
+  files-checked:
+    description: Number of SQL files
+    value: ${{ steps.analyze.outputs.files-checked }}
+  simulation-status:
+    description: Rehearsal execution status
+    value: ${{ steps.simulation.outputs.simulation-status }}
+  comment-status:
+    description: Publishing status
+    value: ${{ steps.analyze.outputs.comment-status }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: npm ci --ignore-scripts --no-audit --no-fund --prefix "$GITHUB_ACTION_PATH"
+    - id: analyze
+      if: github.event_name == 'pull_request_target' || inputs.simulation != 'true' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch')
+      shell: bash
+      env:
+        PGSAFE_POSTGRES_VERSION: ${{ inputs.postgres-version }}
+        PGSAFE_FAIL_ON: ${{ inputs.fail-on }}
+        PGSAFE_ADVISOR: ${{ inputs.advisor }}
+        PGSAFE_PRESET: ${{ inputs.preset }}
+        PGSAFE_MODE: ${{ inputs.mode }}
+        PGSAFE_COMMENT: ${{ inputs.comment }}
+        PGSAFE_TOKEN: ${{ inputs.token }}
+        PGSAFE_AUTHOR_ID: ${{ inputs.author-id }}
+      run: node "$GITHUB_ACTION_PATH/github-action/run.mjs"
+    - id: simulation
+      if: inputs.simulation == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      shell: bash
+      env:
+        PGSAFE_POSTGRES_VERSION: ${{ inputs.postgres-version }}
+        PGSAFE_SIMULATION_MIGRATIONS: ${{ inputs.simulation-migrations }}
+        PGSAFE_SIMULATION_BASELINE: ${{ inputs.simulation-baseline }}
+        PGSAFE_SIMULATION_VERIFY_SQL: ${{ inputs.simulation-verify-sql }}
+        PGSAFE_SIMULATION_ROLLBACK: ${{ inputs.simulation-rollback }}
+        PGSAFE_SIMULATION_ROLLBACK_VERIFY_SQL: ${{ inputs.simulation-rollback-verify-sql }}
+        PGSAFE_SIMULATION_WORKLOAD: ${{ inputs.simulation-workload }}
+        PGSAFE_SIMULATION_WORKLOAD_SQL: ${{ inputs.simulation-workload-sql }}
+        PGSAFE_SIMULATION_ROWS: ${{ inputs.simulation-rows }}
+        PGSAFE_SIMULATION_CONCURRENCY: ${{ inputs.simulation-concurrency }}
+        PGSAFE_SIMULATION_TIMEOUT: ${{ inputs.simulation-timeout }}
+        PGSAFE_SIMULATION_FAIL_ON: ${{ inputs.simulation-fail-on }}
+        PGSAFE_SIMULATION_REPORT: ${{ inputs.simulation-report }}
+        PGSAFE_SIMULATION_REPORT_FORMAT: ${{ inputs.simulation-report-format }}
+        PGSAFE_SIMULATION_ARTIFACT_NAME: ${{ inputs.simulation-artifact-name }}
+      run: node "$GITHUB_ACTION_PATH/github-action/simulate.mjs"
+    - if: always() && steps.simulation.outputs.report != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: ${{ steps.simulation.outputs.artifact-name }}
+        path: ${{ steps.simulation.outputs.report }}
+        if-no-files-found: error
+        retention-days: 7
