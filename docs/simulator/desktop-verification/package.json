@@ -1,0 +1,9 @@
+{
+  "name": "pgsafe-desktop-verification",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@vscode/test-electron": "2.5.2",
+    "playwright-core": "1.58.2"
+  }
+}

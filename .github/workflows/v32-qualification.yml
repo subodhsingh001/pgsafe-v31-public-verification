@@ -1,0 +1,176 @@
+name: PGSAFE v3.2 Dependency Explorer qualification
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Verification suite to run
+        type: choice
+        options: [all, action, desktop]
+        default: all
+permissions:
+  contents: read
+jobs:
+  action:
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.actor == 'subodhsingh001' && github.ref_protected && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.suite != 'desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: safe
+            mode: offline
+            migration: examples/dependencies/expand.sql
+            expected: success
+          - scenario: cascade
+            mode: offline
+            migration: examples/dependencies/impact.sql
+            expected: failure
+          - scenario: restrict
+            mode: offline
+            migration: docs/dependencies/qualification/restrict.sql
+            expected: failure
+          - scenario: rollback
+            mode: rehearsal
+            migration: examples/dependencies/expand.sql
+            rollback: examples/dependencies/rollback.sql
+            expected: success
+          - scenario: cascade-rehearsal
+            mode: rehearsal
+            migration: examples/dependencies/impact.sql
+            expected: failure
+          - scenario: restrict-rehearsal
+            mode: rehearsal
+            migration: docs/dependencies/qualification/restrict.sql
+            expected: failure
+          - scenario: execution-failure
+            mode: rehearsal
+            migration: examples/rehearsal/closeout/execution-failure.sql
+            expected: failure
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - if: matrix.mode == 'rehearsal'
+        run: docker --host unix:///var/run/docker.sock pull postgres:16
+      - id: candidate
+        uses: ./
+        continue-on-error: true
+        with:
+          simulation: ${{ matrix.mode == 'rehearsal' && 'true' || 'false' }}
+          simulation-dependencies: 'true'
+          simulation-migrations: ${{ matrix.migration }}
+          simulation-baseline: examples/dependencies/schema.sql
+          simulation-rollback: ${{ matrix.rollback }}
+          simulation-fail-on: critical
+          simulation-report: 'true'
+          simulation-report-format: both
+          simulation-artifact-name: pgsafe-v32-${{ matrix.scenario }}
+          dependency-report: ${{ matrix.mode == 'offline' && 'true' || 'false' }}
+          dependency-schema: examples/dependencies/schema.sql
+          dependency-migration: ${{ matrix.migration }}
+          dependency-artifact-name: pgsafe-v32-${{ matrix.scenario }}
+      - name: Verify exact outcome and container cleanup
+        if: always()
+        env:
+          ACTUAL: ${{ steps.candidate.outcome }}
+          EXPECTED: ${{ matrix.expected }}
+        run: |
+          set -eu
+          remaining=$(docker --host unix:///var/run/docker.sock ps -aq --filter label=com.pgsafe.rehearsal)
+          test -z "$remaining"
+          test "$ACTUAL" = "$EXPECTED"
+      - name: Validate the native upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -eu
+          gh run download "$GITHUB_RUN_ID" --name "pgsafe-v32-$SCENARIO" --dir "$RUNNER_TEMP/downloaded"
+          node docs/dependencies/qualification/verify-artifacts.mjs "$SCENARIO" "$RUNNER_TEMP/downloaded" | tee -a "$GITHUB_STEP_SUMMARY"
+  defaults:
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.actor == 'subodhsingh001' && github.ref_protected && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.suite != 'desktop'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - id: candidate
+        uses: ./
+        continue-on-error: true
+        with:
+          simulation-migrations: examples/dependencies/expand.sql
+          simulation-baseline: examples/dependencies/schema.sql
+          simulation-report: 'true'
+          simulation-artifact-name: pgsafe-v32-should-not-exist
+          dependency-schema: examples/dependencies/schema.sql
+          dependency-migration: examples/dependencies/expand.sql
+          dependency-artifact-name: pgsafe-v32-should-not-exist
+      - name: Verify optional capture is disabled by default
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.candidate.outcome }}
+          SIMULATION: ${{ steps.candidate.outputs.simulation-status }}
+        run: |
+          set -eu
+          test "$OUTCOME" = failure
+          test -z "$SIMULATION"
+          remaining=$(docker --host unix:///var/run/docker.sock ps -aq --filter label=com.pgsafe.rehearsal)
+          test -z "$remaining"
+          forbidden=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name == "pgsafe-v32-should-not-exist") | .name')
+          test -z "$forbidden"
+  desktop:
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.actor == 'subodhsingh001' && github.ref_protected && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.suite != 'action'
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27596364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix docs/simulator/desktop-verification
+      - if: runner.os == 'Linux'
+        run: docker --host unix:///var/run/docker.sock pull postgres:16
+      - name: Verify the exact staged VSIX
+        shell: bash
+        run: |
+          set -eu
+          harness=docs/dependencies/qualification/desktop.mjs
+          vsix=verification-input/pg-safe-migrate-vscode-0.12.0.vsix
+          export PGSAFE_EXPECTED_VSIX_SHA256="$(cat verification-input/VSIX-SHA256)"
+          output="$RUNNER_TEMP/desktop-evidence"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a node "$harness" "$vsix" "$output"
+          else
+            node "$harness" "$vsix" "$output"
+          fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pgsafe-v32-desktop-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/desktop-evidence/*.png
+            ${{ runner.temp }}/desktop-evidence/*.json
+            ${{ runner.temp }}/desktop-evidence/*.html
+            ${{ runner.temp }}/desktop-evidence/*.svg
+            ${{ runner.temp }}/desktop-evidence/*.jsonl
+          if-no-files-found: warn
+          retention-days: 7

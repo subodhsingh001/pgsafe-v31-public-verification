@@ -1,0 +1,63 @@
+name: PGSAFE v3.2 fork static regression
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  fork-static:
+    if: github.event_name == 'pull_request_target' && github.ref_protected && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.repo.full_name == 'sukoaa-labs/pgsafe-v31-public-fork-verification' && (github.event.pull_request.head.ref == 'v32-safe-probe' || github.event.pull_request.head.ref == 'v32-unsafe-probe')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Fetch fork SQL as Git objects
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
+      - id: defaults
+        continue-on-error: true
+        uses: ./
+      - id: explicit
+        continue-on-error: true
+        uses: ./
+        with:
+          simulation: 'true'
+          dependency-report: 'true'
+          dependency-schema: examples/dependencies/schema.sql
+          dependency-migration: examples/dependencies/impact.sql
+          simulation-report: 'true'
+          simulation-migrations: examples/rehearsal/migrations
+      - name: Verify static analysis, skipped publishing and no rehearsal
+        env:
+          PROBE: ${{ github.event.pull_request.head.ref }}
+          DEFAULT_OUTCOME: ${{ steps.defaults.outcome }}
+          EXPLICIT_OUTCOME: ${{ steps.explicit.outcome }}
+          DEFAULT_STATUS: ${{ steps.defaults.outputs.status }}
+          DEFAULT_SIMULATION: ${{ steps.defaults.outputs.simulation-status }}
+          EXPLICIT_STATUS: ${{ steps.explicit.outputs.status }}
+          EXPLICIT_SIMULATION: ${{ steps.explicit.outputs.simulation-status }}
+          COMMENTS: ${{ steps.explicit.outputs.comment-status }}
+        run: |
+          set -eu
+          case "$PROBE" in
+            v32-safe-probe) test "$DEFAULT_STATUS" = passed; test "$DEFAULT_OUTCOME" = success ;;
+            v32-unsafe-probe) test "$DEFAULT_STATUS" = blocked; test "$DEFAULT_OUTCOME" = failure ;;
+            *) exit 1 ;;
+          esac
+          test "$DEFAULT_OUTCOME" = "$EXPLICIT_OUTCOME"
+          test "$DEFAULT_STATUS" = "$EXPLICIT_STATUS"
+          test -z "$DEFAULT_SIMULATION"
+          test -z "$EXPLICIT_SIMULATION"
+          test "$COMMENTS" = skipped
+          containers=$(docker ps -aq --filter label=com.pgsafe.rehearsal)
+          test -z "$containers"
