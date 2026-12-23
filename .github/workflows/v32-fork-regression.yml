@@ -10,6 +10,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
+      - name: Confirm protected event base and exact synthetic head
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/v32-qualification
+          test "$BASE_SHA" = "$GITHUB_SHA"
+          case "$PR_NUMBER:$HEAD_SHA" in
+            3:eaec9a22a3d5fc4c02f7e78d1609608d440a89a2|4:5ba6fdad405dac0f5d0ae47e1045d7628cbdd2e2) ;;
+            *) exit 1 ;;
+          esac
+          printf 'Verified protected base %s and synthetic head %s for PR %s\n' "$BASE_SHA" "$HEAD_SHA" "$PR_NUMBER"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0

@@ -30,7 +30,10 @@ if (process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' && pro
   execFileSync('sudo', ['chmod', '4755', helper]);
 }
 const script = fileURLToPath(new URL('../desktop-verification.mjs', import.meta.url));
-for (const mode of ['--restricted', '--qualification']) {
+const modes = process.env.PGSAFE_DESKTOP_SCENARIO === 'secret-storage' ? ['--secret-storage']
+  : process.env.PGSAFE_DESKTOP_SCENARIO === 'activation-only' ? ['--activation-only']
+    : ['--restricted', '--qualification'];
+for (const mode of modes) {
   const run = spawnSync(process.execPath, [script, executable, vsix, evidence, mode], {
     encoding: 'utf8', timeout: 360_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024
   });

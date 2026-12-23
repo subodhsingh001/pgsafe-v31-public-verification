@@ -1,0 +1,70 @@
+name: PGSAFE v3.2 targeted desktop qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.actor == 'subodhsingh001' && github.ref_protected && github.ref == 'refs/heads/v32-qualification' && github.ref_name == github.event.repository.default_branch
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Set up the staged VSIX and local diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund --prefix docs/simulator/desktop-verification
+          python3 docs/dependencies/qualification/activation-probe/pack.py "$RUNNER_TEMP/pgsafe-diagnostics.vsix"
+          echo "PGSAFE_QUALIFICATION_PROBE_VSIX=$RUNNER_TEMP/pgsafe-diagnostics.vsix" >> "$GITHUB_ENV"
+          echo "PGSAFE_EXPECTED_VSIX_SHA256=$(cat verification-input/VSIX-SHA256)" >> "$GITHUB_ENV"
+      - name: Provision isolated Ubuntu Secret Service
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus-daemon dbus-bin gnome-keyring libsecret-tools openssl xvfb xauth
+          dpkg-query -W dbus-daemon dbus-bin gnome-keyring libsecret-tools
+          docker --host unix:///var/run/docker.sock pull postgres:16
+      - name: Verify packaged Ubuntu SecretStorage with verified TLS
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          PGSAFE_DESKTOP_SCENARIO: secret-storage
+        run: |
+          set -euo pipefail
+          xvfb-run -a dbus-run-session -- bash docs/dependencies/qualification/linux-secret-service.sh \
+            node docs/dependencies/qualification/desktop.mjs \
+            verification-input/pg-safe-migrate-vscode-0.12.0.vsix "$RUNNER_TEMP/targeted-desktop"
+      - name: Verify packaged macOS Studio and activation
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          node docs/dependencies/qualification/desktop.mjs \
+            verification-input/pg-safe-migrate-vscode-0.12.0.vsix "$RUNNER_TEMP/targeted-desktop"
+      - name: Upload targeted desktop evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pgsafe-v32-targeted-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/targeted-desktop/*.jsonl
+            ${{ runner.temp }}/targeted-desktop/*.json
+            ${{ runner.temp }}/targeted-desktop/*.html
+            ${{ runner.temp }}/targeted-desktop/*.svg
+            ${{ runner.temp }}/targeted-desktop/*.png
+          if-no-files-found: warn
+          retention-days: 7

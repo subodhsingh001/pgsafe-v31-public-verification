@@ -1,0 +1,9 @@
+{
+  "name": "pgsafe-qualification-probe",
+  "publisher": "pgsafe-qualification",
+  "version": "0.0.1",
+  "engines": {"vscode": "^1.85.0"},
+  "capabilities": {"untrustedWorkspaces":{"supported": true}},
+  "main": "./probe.cjs",
+  "activationEvents": ["onStartupFinished"]
+}
