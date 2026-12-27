@@ -1,0 +1,55 @@
+name: PGSAFE v3.2 fresh fork static regression
+on:
+  pull_request:
+    branches: [v32-qualification-fresh-probes]
+    types: [ready_for_review]
+permissions:
+  contents: read
+jobs:
+  fork-static:
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.repo.full_name == 'sukoaa-labs/pgsafe-v31-public-fork-verification' && ((github.event.pull_request.head.ref == 'v32-fresh-safe-probe' && github.event.pull_request.head.sha == 'a4cb5cd3bae86bf1faf413b7efae1c5849478669') || (github.event.pull_request.head.ref == 'v32-fresh-unsafe-probe' && github.event.pull_request.head.sha == '86b267815c9c14caeeeaa5dabb1dc5a1df651fa5'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify revisions and fetch synthetic SQL as Git objects
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          case "$HEAD_REF:$HEAD_SHA" in
+            v32-fresh-safe-probe:a4cb5cd3bae86bf1faf413b7efae1c5849478669|v32-fresh-unsafe-probe:86b267815c9c14caeeeaa5dabb1dc5a1df651fa5) ;;
+            *) exit 1 ;;
+          esac
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" ]]
+          actual=$(git ls-remote --exit-code origin refs/heads/v32-qualification-fresh-probes)
+          test "$actual" = "$(printf '%s\trefs/heads/v32-qualification-fresh-probes' "$BASE_SHA")"
+          verified=$(gh api repos/subodhsingh001/pgsafe-v31-public-verification/branches/v32-qualification-fresh-probes --jq 'select(.protected == true) | .commit.sha')
+          test "$verified" = "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/merge:refs/pgsafe-probe/merge" "refs/pull/$PR_NUMBER/head:refs/pgsafe-probe/head"
+          test "$(git rev-parse refs/pgsafe-probe/merge)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P refs/pgsafe-probe/merge)" = "$BASE_SHA $HEAD_SHA"
+          test "$(git rev-parse refs/pgsafe-probe/merge^1)" = "$BASE_SHA"
+          test "$(git rev-parse refs/pgsafe-probe/merge^2)" = "$HEAD_SHA"
+          test "$(git rev-parse refs/pgsafe-probe/head)" = "$HEAD_SHA"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the static result and render its safety summary
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: node docs/dependencies/qualification/fork-fresh-probe.mjs "$HEAD_REF" "$PR_NUMBER" "$BASE_SHA" "$HEAD_SHA" refs/pgsafe-probe/head
