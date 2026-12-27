@@ -1,29 +1,16 @@
 name: PGSAFE v3.2 fork static regression
 on:
-  pull_request_target:
+  pull_request:
+    branches: [v32-qualification]
     types: [opened, synchronize, reopened]
 permissions:
   contents: read
 jobs:
   fork-static:
-    if: github.event_name == 'pull_request_target' && github.ref_protected && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.repo.full_name == 'sukoaa-labs/pgsafe-v31-public-fork-verification' && (github.event.pull_request.head.ref == 'v32-safe-probe' || github.event.pull_request.head.ref == 'v32-unsafe-probe')
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.repo.full_name == 'sukoaa-labs/pgsafe-v31-public-fork-verification' && ((github.event.number == 3 && github.event.pull_request.head.ref == 'v32-safe-probe' && github.event.pull_request.head.sha == 'eaec9a22a3d5fc4c02f7e78d1609608d440a89a2') || (github.event.number == 4 && github.event.pull_request.head.ref == 'v32-unsafe-probe' && github.event.pull_request.head.sha == '5ba6fdad405dac0f5d0ae47e1045d7628cbdd2e2'))
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
-      - name: Confirm protected event base and exact synthetic head
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/v32-qualification
-          test "$BASE_SHA" = "$GITHUB_SHA"
-          case "$PR_NUMBER:$HEAD_SHA" in
-            3:eaec9a22a3d5fc4c02f7e78d1609608d440a89a2|4:5ba6fdad405dac0f5d0ae47e1045d7628cbdd2e2) ;;
-            *) exit 1 ;;
-          esac
-          printf 'Verified protected base %s and synthetic head %s for PR %s\n' "$BASE_SHA" "$HEAD_SHA" "$PR_NUMBER"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
@@ -32,46 +19,34 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Fetch fork SQL as Git objects
+      - name: Verify revisions and fetch synthetic SQL as Git objects
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
         run: |
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
-      - id: defaults
-        continue-on-error: true
-        uses: ./
-      - id: explicit
-        continue-on-error: true
-        uses: ./
-        with:
-          simulation: 'true'
-          dependency-report: 'true'
-          dependency-schema: examples/dependencies/schema.sql
-          dependency-migration: examples/dependencies/impact.sql
-          simulation-report: 'true'
-          simulation-migrations: examples/rehearsal/migrations
-      - name: Verify static analysis, skipped publishing and no rehearsal
-        env:
-          PROBE: ${{ github.event.pull_request.head.ref }}
-          DEFAULT_OUTCOME: ${{ steps.defaults.outcome }}
-          EXPLICIT_OUTCOME: ${{ steps.explicit.outcome }}
-          DEFAULT_STATUS: ${{ steps.defaults.outputs.status }}
-          DEFAULT_SIMULATION: ${{ steps.defaults.outputs.simulation-status }}
-          EXPLICIT_STATUS: ${{ steps.explicit.outputs.status }}
-          EXPLICIT_SIMULATION: ${{ steps.explicit.outputs.simulation-status }}
-          COMMENTS: ${{ steps.explicit.outputs.comment-status }}
-        run: |
-          set -eu
-          case "$PROBE" in
-            v32-safe-probe) test "$DEFAULT_STATUS" = passed; test "$DEFAULT_OUTCOME" = success ;;
-            v32-unsafe-probe) test "$DEFAULT_STATUS" = blocked; test "$DEFAULT_OUTCOME" = failure ;;
+          set -euo pipefail
+          case "$PR_NUMBER:$HEAD_SHA" in
+            3:eaec9a22a3d5fc4c02f7e78d1609608d440a89a2|4:5ba6fdad405dac0f5d0ae47e1045d7628cbdd2e2) ;;
             *) exit 1 ;;
           esac
-          test "$DEFAULT_OUTCOME" = "$EXPLICIT_OUTCOME"
-          test "$DEFAULT_STATUS" = "$EXPLICIT_STATUS"
-          test -z "$DEFAULT_SIMULATION"
-          test -z "$EXPLICIT_SIMULATION"
-          test "$COMMENTS" = skipped
-          containers=$(docker ps -aq --filter label=com.pgsafe.rehearsal)
-          test -z "$containers"
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" ]]
+          actual=$(git ls-remote --exit-code origin refs/heads/v32-qualification)
+          test "$actual" = "$(printf '%s\trefs/heads/v32-qualification' "$BASE_SHA")"
+          verified=$(gh api repos/subodhsingh001/pgsafe-v31-public-verification/branches/v32-qualification --jq 'select(.protected == true) | .commit.sha')
+          test "$verified" = "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/merge:refs/pgsafe-probe/merge" "refs/pull/$PR_NUMBER/head:refs/pgsafe-probe/head"
+          test "$(git rev-parse refs/pgsafe-probe/merge)" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/pgsafe-probe/merge^1)" = "$BASE_SHA"
+          test "$(git rev-parse refs/pgsafe-probe/merge^2)" = "$HEAD_SHA"
+          test "$(git rev-parse refs/pgsafe-probe/head)" = "$HEAD_SHA"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the static result and render its safety summary
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+        run: node docs/dependencies/qualification/fork-static-probe.mjs "$PR_NUMBER" "$BASE_SHA" "$HEAD_SHA" refs/pgsafe-probe/head

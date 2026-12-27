@@ -1,0 +1,84 @@
+name: PGSAFE v3.2 macOS benchmark and export diagnostics
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    if: github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.actor == 'subodhsingh001' && github.ref_protected && github.ref == 'refs/heads/v32-qualification' && github.ref_name == github.event.repository.default_branch
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Prepare the exact VSIX and bounded diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund --prefix docs/simulator/desktop-verification
+          python3 docs/dependencies/qualification/activation-probe/pack.py "$RUNNER_TEMP/pgsafe-diagnostics.vsix"
+          echo "PGSAFE_QUALIFICATION_PROBE_VSIX=$RUNNER_TEMP/pgsafe-diagnostics.vsix" >> "$GITHUB_ENV"
+          echo "PGSAFE_EXPECTED_VSIX_SHA256=$(cat verification-input/VSIX-SHA256)" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/mac-evidence"
+      - name: Measure graph construction, selection and SVG rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --expose-gc docs/dependencies/qualification/benchmark-graph.mjs |
+            tee "$RUNNER_TEMP/mac-evidence/offline-graph.jsonl"
+      - name: Measure packaged renderer and verify remaining Studio behavior
+        env:
+          PGSAFE_DESKTOP_SCENARIO: benchmark-only
+        run: |
+          node docs/dependencies/qualification/desktop.mjs verification-input/pg-safe-migrate-vscode-0.12.0.vsix "$RUNNER_TEMP/mac-evidence"
+      - name: Preserve original Unicode report names and verify extraction
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/mac-evidence"
+          test -d "$evidence/unicode-reports"
+          python3 docs/dependencies/qualification/unicode-archive.py pack "$evidence/unicode-reports" "$evidence/pgsafe-unicode.zip"
+          python3 docs/dependencies/qualification/unicode-archive.py verify "$evidence/pgsafe-unicode.zip" "$RUNNER_TEMP/unicode-extracted" |
+            tee "$evidence/unicode-roundtrip.json"
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pgsafe-v32-final-macos
+          path: |
+            ${{ runner.temp }}/mac-evidence/*.jsonl
+            ${{ runner.temp }}/mac-evidence/*.json
+            ${{ runner.temp }}/mac-evidence/*.png
+            ${{ runner.temp }}/mac-evidence/pgsafe-unicode.zip
+          if-no-files-found: warn
+          retention-days: 7
+
+  verify-ubuntu-archive:
+    needs: desktop
+    if: always() && needs.desktop.result != 'skipped' && github.repository == 'subodhsingh001/pgsafe-v31-public-verification' && github.actor == 'subodhsingh001' && github.ref_protected && github.ref == 'refs/heads/v32-qualification' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the inner archive on Ubuntu
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name pgsafe-v32-final-macos --dir "$RUNNER_TEMP/mac-download"
+          python3 docs/dependencies/qualification/unicode-archive.py verify "$RUNNER_TEMP/mac-download/pgsafe-unicode.zip" "$RUNNER_TEMP/unicode-extracted" |
+            tee -a "$GITHUB_STEP_SUMMARY"

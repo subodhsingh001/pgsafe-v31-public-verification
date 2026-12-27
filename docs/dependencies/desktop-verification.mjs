@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
+import { desktopTelemetry } from './qualification/desktop-telemetry.mjs';
 import { studioSecretStorageCase } from './qualification/studio-secret-storage.mjs';
 import { studioDatabaseCases } from './qualification/studio-docker.mjs';
 
@@ -18,10 +19,11 @@ const mode = process.argv[5];
 const restricted = mode === '--restricted';
 const profileOnly = mode === '--secret-storage';
 const activationOnly = mode === '--activation-only';
+const benchmarkOnly = mode === '--benchmark-only';
 const targeted = Boolean(process.env.PGSAFE_QUALIFICATION_PROBE_VSIX);
 const qualification = mode === '--qualification';
 assert.ok(executable && vsix && output);
-if (restricted || qualification || profileOnly || activationOnly) {
+if (restricted || qualification || profileOnly || activationOnly || benchmarkOnly) {
   const expected = process.env.PGSAFE_EXPECTED_VSIX_SHA256 ??
     'ca0989f7363a4b87fd04acb4c6f6a234c590f1a887cbde5bc5115c1417a1c174';
   assert.match(expected, /^[a-f0-9]{64}$/);
@@ -94,11 +96,18 @@ const port = await new Promise((resolve, reject) => {
 const log = fs.openSync(path.join(root, 'desktop.log'), 'w');
 const desktop = spawn(executable, ['--user-data-dir', profile, '--extensions-dir', extensions, ...((restricted || targeted) ? [] : ['--disable-workspace-trust']),
   ...(process.env.PGSAFE_REQUIRE_LIBSECRET === '1' ? ['--password-store=gnome-libsecret'] : []),
-  '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-gpu',
+  ...(benchmarkOnly ? ['--log', 'debug'] : []), '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-gpu',
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port, '--new-window', workspace,
   ...(targeted ? [] : [migration])],
   { env, windowsHide: true, stdio: ['ignore', log, log] });
 fs.closeSync(log);
+const trace = benchmarkOnly ? desktopTelemetry(output, profile, desktop) : undefined;
+if (trace) process.once('SIGTERM', () => {
+  trace.record('harness-signal', { signal: 'SIGTERM' });
+  trace.finish();
+  if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill();
+  process.exit(124);
+});
 const until = async (fn, label, timeout = 30_000) => {
   const expires = performance.now() + timeout;
   while (performance.now() < expires) {
@@ -114,6 +123,7 @@ try {
   await until(async () => (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(1000) })).ok, 'VS Code debug endpoint', 45_000);
   browser = await chromium.connectOverCDP(endpoint);
   page = await until(async () => browser.contexts().flatMap(context => context.pages()).find(target => target.url().includes('workbench')), 'workbench');
+  trace?.attach(browser, page);
   const quick = page.locator('.quick-input-widget input[aria-controls="quickInput_list"]:visible').first();
   await page.locator('.monaco-workbench').waitFor();
   await page.bringToFront();
@@ -174,12 +184,21 @@ try {
     console.log(JSON.stringify({ case: 'trusted-command-palette', result: 'passed' }));
   } else {
   await page.getByText('Generate without schema context', { exact: true }).click();
-  const studio = await until(async () => {
+  const findStudio = () => until(async () => {
     for (const frame of page.frames()) {
-      if (await frame.getByRole('heading', { name: 'PGSAFE Migration Studio', exact: true }).count()) return frame;
+      if (!frame.isDetached() && await frame.getByRole('heading', { name: 'PGSAFE Migration Studio', exact: true }).isVisible()) return frame;
     }
-  }, 'Studio');
-  await studio.getByRole('button', { name: 'Dependencies', exact: true }).click();
+  }, 'active Studio webview');
+  let studio = await findStudio();
+  const showDependencies = async () => {
+    studio = await findStudio();
+    const open = studio.getByRole('button', { name: 'Open schema', exact: true });
+    if (!(await open.isVisible())) {
+      await studio.getByRole('button', { name: 'Dependencies', exact: true }).click();
+      await open.waitFor({ timeout: 8000 });
+    }
+  };
+  await showDependencies();
   const selectFile = async file => {
     await quick.waitFor();
     await quick.fill(file);
@@ -218,6 +237,32 @@ try {
   await until(async () => fs.existsSync(exported), 'HTML export');
   assert.match(fs.readFileSync(exported, 'utf8'), /^<!doctype html>/);
   await page.screenshot({ path: path.join(output, 'dependency-explorer.png') });
+
+  if (benchmarkOnly) {
+    await studio.getByRole('button', { name: 'Open schema', exact: true }).click();
+    await quick.waitFor();
+    await quick.press('Escape');
+    await until(async () => (await studio.locator('#de-status').textContent({ timeout: 1000 })).includes('cancelled'),
+      'cancelled schema choice');
+    const reports = path.join(output, 'unicode-reports');
+    fs.mkdirSync(reports);
+    for (const [format, name] of [
+      ['JSON', 'dependency report \u9867\u5ba2.json'],
+      ['HTML', 'R\u00e9sum\u00e9 \u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac.html'],
+      ['SVG', 'Cafe\u0301 \u062a\u062d\u0644\u064a\u0644.svg']
+    ]) {
+      const file = path.join(reports, name);
+      await studio.getByRole('button', { name: 'Export ' + format, exact: true }).click();
+      await selectFile(file);
+      await until(async () => fs.existsSync(file), 'Unicode ' + format);
+      const content = fs.readFileSync(file, 'utf8');
+      if (format === 'JSON') assert.equal(JSON.parse(content).graph.schemaVersion, 1);
+      if (format === 'HTML') assert.match(content, /^<!doctype html>/);
+      if (format === 'SVG') assert.match(content, /^<svg\b/);
+      trace.record('export', { intended: name, bytes: Buffer.byteLength(content),
+        sha256: createHash('sha256').update(content).digest('hex') });
+    }
+  }
 
   if (qualification) {
     await canvas.press('ArrowRight');
@@ -268,28 +313,57 @@ try {
     await page.getByRole('tab', { name: /PGSAFE: Migration Studio/ }).first().click();
     console.log(JSON.stringify({ case: 'quick-fix', status: 'passed' }));
   }
-  for (const fixture of fixtures) {
-    await choose('Open schema', fixture.file);
-    const facts = await studio.evaluate(async () => {
-      const search = document.getElementById('de-search');
-      const start = performance.now();
-      search.value = 'item_1';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return { paintMs: performance.now() - start, visibleNodes: document.querySelectorAll('#de-graph [tabindex]').length };
-    });
-    assert.ok(facts.visibleNodes > 0 && facts.visibleNodes <= 100);
-    console.log(JSON.stringify({ objects: fixture.count, ...facts }));
+  if (benchmarkOnly) {
+    await page.getByRole('tab', { name: /migration\.sql/ }).first().click();
+    await page.getByRole('tab', { name: /PGSAFE: Migration Studio/ }).first().click();
   }
+  await showDependencies();
+  const metrics = trace ? await page.context().newCDPSession(page) : undefined;
+  if (metrics) await metrics.send('Performance.enable');
+  for (const fixture of fixtures) {
+    const start = performance.now();
+    trace?.record('benchmark-start', { objects: fixture.count });
+    if (benchmarkOnly && await studio.locator('#de-search').isVisible()) await studio.locator('#de-search').fill('');
+    await choose('Open schema', fixture.file);
+    const countText = () => studio.locator('#de-counts').textContent({ timeout: 1000 });
+    const counts = benchmarkOnly ? await until(async () => {
+      const text = await countText();
+      return text.includes(' of ' + fixture.count + ' matching objects') ? text : undefined;
+    }, 'exact benchmark graph size ' + fixture.count, 20_000) : await countText();
+    const openAndRenderMs = performance.now() - start;
+    const facts = await studio.evaluate(() => Promise.race([
+      new Promise(resolve => setTimeout(() => resolve(null), 5000)),
+      new Promise(resolve => {
+        const search = document.getElementById('de-search');
+        const start = performance.now();
+        search.value = 'item_1';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+          paintMs: performance.now() - start, visibleNodes: document.querySelectorAll('#de-graph [tabindex]').length,
+          visibleEdges: document.querySelectorAll('#de-graph > path').length
+        })));
+      })
+    ]));
+    assert.ok(facts, 'Renderer missed its response deadline');
+    assert.ok(facts.visibleNodes > 0 && facts.visibleNodes <= 100 && facts.visibleEdges <= 350);
+    const memory = metrics ? (await metrics.send('Performance.getMetrics')).metrics
+      .filter(item => ['JSHeapUsedSize', 'JSHeapTotalSize', 'TaskDuration', 'Nodes'].includes(item.name)) : undefined;
+    const result = { objects: fixture.count, openAndRenderMs, ...facts, rendererMetrics: memory, counts };
+    trace?.record('benchmark-complete', result);
+    console.log(JSON.stringify(result));
+  }
+  await metrics?.detach();
   console.log('Packaged Studio verified graph interaction, comparison, exports, and bounded rendering.');
-  if (qualification) await studioDatabaseCases({ page, studio, workspace, output, until, selectFile, quick });
+  if ((qualification || benchmarkOnly) && process.env.PGSAFE_OFFLINE_BENCHMARK_ONLY !== '1') await studioDatabaseCases({ page, studio, workspace, output, until, selectFile, quick });
   }
   }
   }
 } catch (error) {
+  trace?.failed(error);
   if (!profileOnly) await page?.screenshot({ path: path.join(output, 'dependency-explorer-failure.png') }).catch(() => {});
   throw error;
 } finally {
+  trace?.finish();
   await browser?.close().catch(() => {});
   if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill();
   if (targeted && !restricted) {
